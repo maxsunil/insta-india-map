@@ -1,0 +1,522 @@
+import React, { useState, useRef } from "react";
+import {
+  ComposableMap,
+  Geographies,
+  Geography,
+  Marker,
+} from "react-simple-maps";
+import { geoCentroid } from "d3-geo";
+import { MapPin } from "lucide-react";
+
+const INDIA_GEO_JSON = "/india-states.json";
+
+const EAST_INDIA_STATES = [
+  "West Bengal", "Odisha", "Jharkhand", "Bihar", "Assam", 
+  "Meghalaya", "Tripura", "Manipur", "Mizoram", "Nagaland", "Arunachal Pradesh"
+];
+
+const WEST_INDIA_STATES = [
+  "Maharashtra", "Gujarat", "Rajasthan", "Goa", "Dadra and Nagar Haveli and Daman and Diu"
+];
+
+const NORTH_INDIA_STATES = [
+  "Jammu and Kashmir", "Ladakh", "Himachal Pradesh", "Punjab", "Haryana", 
+  "Delhi", "Uttarakhand", "Uttar Pradesh"
+];
+
+const SOUTH_INDIA_STATES = [
+  "Karnataka", "Tamil Nadu", "Kerala", "Andhra Pradesh", "Telangana", 
+  "Puducherry", "Lakshadweep"
+];
+
+const CENTRAL_INDIA_STATES = [
+  "Madhya Pradesh", "Chhattisgarh"
+];
+
+const statePins = [
+  { name: "Maharashtra", coordinates: [75.7139, 19.7515] },
+  { name: "Karnataka", coordinates: [76.6413, 15.3173] },
+  { name: "Tamil Nadu", coordinates: [78.6569, 11.1271] },
+  { name: "Kerala", coordinates: [76.2711, 10.8505] },
+  { name: "Gujarat", coordinates: [71.1924, 22.2587] },
+  { name: "Uttar Pradesh", coordinates: [80.9462, 26.8467] },
+];
+
+// Custom AnimatedTooltip component with pin-to-tooltip animation
+const AnimatedTooltip = ({ children, open, direction, stateName, stemOffset }) => {
+  return (
+    <div
+      className={`relative transition-all duration-500 ease-out transform ${
+        open 
+          ? 'scale-100 opacity-100 translate-y-0' 
+          : 'scale-0 opacity-0 translate-y-8'
+      }`}
+      style={{
+        transformOrigin: direction === 'right' ? 'bottom left' : 'bottom right',
+        width: 400,
+        height: 280,
+      }}
+    >
+      {/* Connection stem from pin to tooltip */}
+      <div 
+        className={`absolute w-1 bg-gradient-to-t from-red-500 to-transparent transition-all duration-300 ${
+          open ? 'h-8 opacity-70' : 'h-0 opacity-0'
+        }`}
+        style={{
+          bottom: -32,
+          left: stemOffset || (direction === 'right' ? '20px' : '360px'),
+          transformOrigin: 'bottom',
+        }}
+      />
+      
+      {/* Tooltip bubble with tail */}
+      <div className="relative bg-white shadow-2xl rounded-xl border border-gray-200 backdrop-blur-sm overflow-hidden">
+        {/* Tooltip tail/pointer */}
+        <div 
+          className="absolute w-4 h-4 bg-white border-l border-b border-gray-200 transform rotate-45"
+          style={{
+            bottom: -8,
+            left: stemOffset || (direction === 'right' ? '24px' : '356px'),
+          }}
+        />
+        
+        {/* Content */}
+        <div className="relative z-10 bg-white rounded-xl">
+          {children}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const IndiaMap = () => {
+  // YouTube video URLs for each state
+  const stateVideos = {
+    "Maharashtra": "dQw4w9WgXcQ",
+    "Karnataka": "dQw4w9WgXcQ",
+    "Tamil Nadu": "dQw4w9WgXcQ", 
+    "Kerala": "dQw4w9WgXcQ",
+    "Gujarat": "dQw4w9WgXcQ",
+    "Uttar Pradesh": "dQw4w9WgXcQ",
+  };
+
+  const [tooltip, setTooltip] = useState(null);
+  const [selectedState, setSelectedState] = useState(null);
+  const [hoveredState, setHoveredState] = useState(null);
+  const [isTooltipActive, setIsTooltipActive] = useState(false);
+  const [showBurstEffect, setShowBurstEffect] = useState(false);
+  const hideTooltipTimeout = useRef(null);
+  const isTooltipHovered = useRef(false);
+
+  // Enhanced tooltip positioning logic
+  const getTooltipPosition = (stateName, centroid) => {
+    const [longitude, latitude] = centroid;
+    
+    // Screen boundaries (approximate based on India's extent)
+    const INDIA_BOUNDS = {
+      west: 68,  // Western boundary of India
+      east: 97,  // Eastern boundary of India
+      north: 37, // Northern boundary
+      south: 8   // Southern boundary
+    };
+    
+    const TOOLTIP_WIDTH = 400;
+    const SCREEN_MARGIN = 50;
+    
+    // Determine primary direction based on geographic regions
+    let primaryDirection = "center";
+    
+    if (WEST_INDIA_STATES.includes(stateName)) {
+      primaryDirection = "left";
+    } else if (EAST_INDIA_STATES.includes(stateName)) {
+      primaryDirection = "right";
+    } else {
+      // For central, north, and south states, use longitude-based positioning
+      const longitudeRatio = (longitude - INDIA_BOUNDS.west) / (INDIA_BOUNDS.east - INDIA_BOUNDS.west);
+      
+      if (longitudeRatio < 0.35) {
+        primaryDirection = "left";
+      } else if (longitudeRatio > 0.65) {
+        primaryDirection = "right";
+      } else {
+        // For central states, check if they're closer to edges
+        if (longitude < 78) {
+          primaryDirection = "left";
+        } else {
+          primaryDirection = "right";
+        }
+      }
+    }
+    
+    // Calculate actual tooltip position
+    let x, tooltipDirection;
+    
+    switch (primaryDirection) {
+      case "left":
+        x = -TOOLTIP_WIDTH - 30; // Position to the left of the pin
+        tooltipDirection = "left";
+        break;
+      case "right":
+        x = 30; // Position to the right of the pin
+        tooltipDirection = "right";
+        break;
+      default:
+        // Center positioning with intelligent left/right bias
+        if (longitude < 82) { // West of center India
+          x = 30;
+          tooltipDirection = "right";
+        } else { // East of center India
+          x = -TOOLTIP_WIDTH - 30;
+          tooltipDirection = "left";
+        }
+    }
+    
+    // Vertical positioning based on latitude
+    let y = -140; // Default above the pin
+    
+    // Adjust for northern states (move tooltip down to avoid screen edge)
+    if (NORTH_INDIA_STATES.includes(stateName) || latitude > 30) {
+      y = -100;
+    }
+    
+    // Adjust for southern states
+    if (SOUTH_INDIA_STATES.includes(stateName) || latitude < 15) {
+      y = -160;
+    }
+    
+    return {
+      x,
+      y,
+      direction: tooltipDirection,
+      stemOffset: tooltipDirection === "right" ? "20px" : `${TOOLTIP_WIDTH - 20}px`
+    };
+  };
+
+  const allowedStates = new Set(statePins.map((s) => s.name.toLowerCase()));
+
+  const handleMouseEnter = (geo) => {
+    const stateName = geo.properties.st_nm || geo.properties.NAME_1;
+    if (!stateName) return;
+    if (hideTooltipTimeout.current) clearTimeout(hideTooltipTimeout.current);
+
+    const centroid = geoCentroid(geo);
+    const positioning = getTooltipPosition(stateName, centroid);
+
+    setHoveredState(stateName);
+    
+    // Trigger burst effect first
+    setShowBurstEffect(true);
+    
+    // Show tooltip with slight delay for burst effect
+    setTimeout(() => {
+      setIsTooltipActive(true);
+      setTooltip({ 
+        name: stateName, 
+        coordinates: centroid,
+        ...positioning
+      });
+      setShowBurstEffect(false);
+    }, 200);
+  };
+
+  const handleMouseLeave = () => {
+    setHoveredState(null);
+    setShowBurstEffect(false);
+    if (!isTooltipHovered.current) {
+      hideTooltipTimeout.current = setTimeout(() => {
+        if (!isTooltipHovered.current) {
+          setTooltip(null);
+          setIsTooltipActive(false);
+        }
+      }, 150);
+    }
+  };
+
+  const handleTooltipEnter = () => {
+    if (hideTooltipTimeout.current) clearTimeout(hideTooltipTimeout.current);
+    isTooltipHovered.current = true;
+    setIsTooltipActive(true);
+  };
+
+  const handleTooltipLeave = () => {
+    isTooltipHovered.current = false;
+    setIsTooltipActive(false);
+    hideTooltipTimeout.current = setTimeout(() => {
+      setTooltip(null);
+      setHoveredState(null);
+    }, 150);
+  };
+
+  const handleStateClick = (geo) => {
+    const stateName = geo.properties.st_nm || geo.properties.NAME_1;
+    if (allowedStates.has(stateName?.toLowerCase())) {
+      setSelectedState(stateName);
+    }
+  };
+
+  const handleReset = () => {
+    setSelectedState(null);
+    setTooltip(null);
+    setHoveredState(null);
+    setIsTooltipActive(false);
+    setShowBurstEffect(false);
+  };
+
+  const getPinAnimationClass = (pinName) => {
+    const isHovered = hoveredState === pinName || isTooltipActive && tooltip?.name === pinName;
+    
+    if (isHovered) {
+      return {
+        transform: 'scale(1.3) translateY(-5px)',
+        filter: 'drop-shadow(0 10px 20px rgba(239, 68, 68, 0.4))',
+        transition: 'all 0.3s cubic-bezier(0.4, 0, 0.2, 1)',
+      };
+    }
+    
+    return {
+      transform: 'scale(1) translateY(0px)',
+      filter: 'drop-shadow(0 4px 6px rgba(0, 0, 0, 0.1))',
+      transition: 'all 0.3s cubic-bezier(0.4, 0, 0.2, 1)',
+    };
+  };
+
+  return (
+    <div className="relative w-full h-full">
+      {/* Custom CSS for enhanced animations */}
+      <style jsx>{`
+        @keyframes pulse-glow {
+          0%, 100% {
+            opacity: 0.6;
+            transform: scale(1);
+          }
+          50% {
+            opacity: 0.8;
+            transform: scale(1.1);
+          }
+        }
+        
+        @keyframes emerge-from-pin {
+          0% {
+            transform: scale(0) translateY(20px);
+            opacity: 0;
+            filter: blur(4px);
+          }
+          30% {
+            transform: scale(0.3) translateY(15px);
+            opacity: 0.3;
+            filter: blur(2px);
+          }
+          70% {
+            transform: scale(0.9) translateY(-2px);
+            opacity: 0.9;
+            filter: blur(0px);
+          }
+          100% {
+            transform: scale(1) translateY(0);
+            opacity: 1;
+            filter: blur(0px);
+          }
+        }
+        
+        @keyframes pin-burst {
+          0% { transform: scale(1); opacity: 1; }
+          50% { transform: scale(1.8); opacity: 0.3; }
+          100% { transform: scale(2.2); opacity: 0; }
+        }
+        
+        .tooltip-emerge {
+          animation: emerge-from-pin 0.6s cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
+        }
+        
+        .pin-burst-effect {
+          animation: pin-burst 0.4s ease-out forwards;
+        }
+      `}</style>
+
+      {/* Controls */}
+      {/* <div className="absolute top-4 left-4 z-10 space-y-2">
+        <button
+          onClick={handleReset}
+          className="px-4 py-2 bg-white text-gray-700 rounded-md shadow-md hover:bg-gray-50 transition-colors"
+        >
+          Reset
+        </button>
+        {selectedState && (
+          <div className="px-4 py-2 bg-blue-600 text-white rounded-md shadow-md">
+            Selected: {selectedState}
+          </div>
+        )}
+      </div> */}
+
+      <ComposableMap
+        projection="geoMercator"
+        projectionConfig={{ scale: 1000, center: [80, 22] }}
+        style={{ width: "100%", height: "100%" }}
+      >
+        {/* STATES */}
+        <Geographies geography={INDIA_GEO_JSON}>
+          {({ geographies }) =>
+            geographies.map((geo) => {
+              const stateName = geo.properties.st_nm || geo.properties.NAME_1;
+              const isClickable = allowedStates.has(stateName?.toLowerCase() || "");
+              const isSelected = selectedState === stateName;
+              const isHovered = hoveredState === stateName;
+
+              return (
+                <Geography
+                  key={geo.rsmKey}
+                  geography={geo}
+                  onClick={() => isClickable && handleStateClick(geo)}
+                  onMouseEnter={() => !isSelected && handleMouseEnter(geo)}
+                  onMouseLeave={handleMouseLeave}
+                  style={{
+                    default: {
+                      fill: isSelected
+                        ? "#42A5F5"
+                        : isHovered
+                        ? "#BBDEFB"
+                        : isClickable
+                        ? "#E3F2FD"
+                        : "#E0E0E0",
+                      stroke: isHovered ? "#1976D2" : "#999",
+                      strokeWidth: isHovered ? 1 : 0.5,
+                      outline: "none",
+                      cursor: isClickable ? "pointer" : "default",
+                      transition: "all 0.2s ease-in-out",
+                    },
+                    hover: {
+                      fill: isSelected
+                        ? "#42A5F5"
+                        : isClickable
+                        ? "#90CAF9"
+                        : "#E0E0E0",
+                      outline: "none",
+                    },
+                  }}
+                />
+              );
+            })
+          }
+        </Geographies>
+
+        {/* PINS */}
+        {statePins.map(({ name, coordinates }) => {
+          const isHovered = hoveredState === name || (isTooltipActive && tooltip?.name === name);
+          const pinStyle = getPinAnimationClass(name);
+          const isBursting = showBurstEffect && hoveredState === name;
+          
+          return (
+            <Marker key={name} coordinates={coordinates}>
+              <g style={{ pointerEvents: "none", ...pinStyle }}>
+                {/* Burst effect circle */}
+                {isBursting && (
+                  <circle
+                    r={8}
+                    cy={-20}
+                    className="fill-red-400 pin-burst-effect"
+                  />
+                )}
+                
+                {/* Enhanced pulsing circle for hovered state */}
+                <circle
+                  r={isHovered ? 12 : 8}
+                  cy={-3}
+                  cx={3}
+                  className={`fill-red-400 ${isHovered ? 'pin-hover' : 'opacity-60'}`}
+                  style={{
+                    animation: isHovered 
+                      ? "pulse-glow 1s cubic-bezier(0, 0, 0.2, 1) infinite" 
+                      : "ping 1s cubic-bezier(0, 0, 0.2, 1) infinite",
+                    opacity: isHovered ? 0.8 : 0.6,
+                  }}
+                />
+                
+                {/* Additional glow effect when hovered */}
+                {isHovered && (
+                  <circle
+                    r={20}
+                    cy={-3}
+                    cx={3}
+                    className="fill-red-300 opacity-20"
+                    style={{
+                      animation: "pulse-glow 1.5s ease-in-out infinite",
+                    }}
+                  />
+                )}
+              {/*<circle 
+                  r={isHovered ? 5 : 4} 
+                  cy={-8}
+                  cx={4} 
+                  className={`fill-red-500 ${isHovered ? 'opacity-90' : ''}`}
+                /> */}
+                
+                <MapPin
+                  className={`text-red-600 drop-shadow-lg ${isHovered ? 'text-red-700' : ''}`}
+                  style={{ 
+                    width: isHovered ? 20 : 16, 
+                    height: isHovered ? 20 : 16, 
+                    transform: `translate(${isHovered ? -10 : -8}px, ${isHovered ? -30 : -28}px)`,
+                    transition: 'all 0.3s ease-out',
+                  }}
+                />
+              </g>
+            </Marker>
+          );
+        })}
+
+        {/* TOOLTIP */}
+        {tooltip && tooltip.coordinates && (
+          <Marker coordinates={tooltip.coordinates}>
+            <foreignObject
+              x={tooltip.x}
+              y={tooltip.y}
+              width={400}
+              height={280}
+              style={{ pointerEvents: "none" }}
+            >
+              <AnimatedTooltip 
+                open={isTooltipActive} 
+                direction={tooltip.direction}
+                stateName={tooltip.name}
+                stemOffset={tooltip.stemOffset}
+                width={200}
+              >
+                <div
+                  className="tooltip-emerge p-4"
+                  onMouseEnter={handleTooltipEnter}
+                  onMouseLeave={handleTooltipLeave}
+                  style={{ pointerEvents: "auto" }}
+                >
+                  {/* Header */}
+                  <div className="flex items-center justify-between mb-3">
+                    <h3 className="font-bold text-xl text-gray-800 flex items-center">
+                      <MapPin className="w-5 h-5 text-red-500 mr-2" />
+                      {tooltip.name}
+                    </h3>
+                  </div>
+                  
+                  {/* YouTube Video */}
+                  <div className="relative w-18 h-18 bg-gray-100 rounded-lg shadow-inner">
+                    <iframe
+                      width="100%"
+                      height="100%"
+                      src={`https://www.youtube.com/embed/${stateVideos[tooltip.name] || 'dQw4w9WgXcQ'}?si=O7MP2xwIJvSFMbBW&autoplay=0&mute=1&rel=0`}
+                      title={`${tooltip.name} Tourism Video`}
+                      frameBorder="0"
+                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                      referrerPolicy="strict-origin-when-cross-origin"
+                      allowFullScreen
+                      className="rounded-lg"
+                    />
+                  </div>
+                </div>
+              </AnimatedTooltip>
+            </foreignObject>
+          </Marker>
+        )}
+      </ComposableMap>
+    </div>
+  );
+};
+
+export default IndiaMap;
